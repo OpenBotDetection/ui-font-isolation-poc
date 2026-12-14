@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>UI-to-Content Font &amp; DOM Isolation PoC</title>
+  <style data-owned="1">
+    :root { --bg: #0f172a; --card: #1e293b; --ink: #f8fafc; --muted: #94a3b8; --line: #334155; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; font: 14px/1.55 ui-sans-serif, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
+    main { max-width: 960px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    p.sub { color: var(--muted); margin: 0 0 18px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+    code { background: #0b1220; padding: 2px 5px; border-radius: 4px; font-size: 12.5px; word-break: break-all; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .hit { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+    .clean { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    pre { background: #0b1220; border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; max-height: 320px; }
+    button { background: #334155; color: var(--ink); border: 1px solid #475569; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; margin-left: 8px; }
+    button:hover { background: #475569; }
+    .probe-form { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+    .probe-form input, .probe-form textarea { background: #0b1220; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+  </style>
+</head>
+<body data-owned="1">
+<main data-owned="1">
+  <h1>UI-to-Content Font &amp; DOM Isolation PoC</h1>
+  <p class="sub">Single-file, read-only W3C Web API probe testing browser/extension UI font injection, Canvas width metrics, strict CSP violations, host DOM/CSS leakage, and Closed Shadow DOM vs. isolated <code>&lt;iframe&gt;</code> FontFaceSet behavior.</p>
+
+  <div class="card">
+    <div id="verdict" style="font-weight:600;font-size:15px;">Running probes…</div>
+  </div>
+
+  <div class="card">
+    <strong>Detection Channels</strong>
+    <table>
+      <thead><tr><th>Channel</th><th>Status</th><th>Observed Evidence</th></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <strong>Engine Isolation Check (Closed Shadow DOM vs. Isolated <code>&lt;iframe&gt;</code>)</strong>
+    <table>
+      <thead><tr><th>Property</th><th>Result</th><th>Implication</th></tr></thead>
+      <tbody id="engineTbody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <strong>Optional Trigger Controls</strong>
+    <p class="sub" style="margin:4px 0 8px;">Some writing/AI overlays activate lazily when a text field is present or focused.</p>
+    <div class="probe-form">
+      <input id="emailInput" type="email" autocomplete="username" placeholder="user@example.com">
+      <textarea id="ta" rows="2" cols="44">Sample sentence with a typoo to test writing/AI overlays.</textarea>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong>Raw JSON Output</strong>
+      <div>
+        <button id="rescanBtn" type="button">Re-scan</button>
+        <button id="copyBtn" type="button">Copy JSON</button>
+      </div>
+    </div>
+    <pre id="raw">{}</pre>
+  </div>
+</main>
+
+<script data-owned="1">
+const KNOWN_UI_FONTS = [
+  'FKGroteskNeue', 'FK Grotesk Neue', 'D-DINExpFull', 'D-DINExp',
+  'Super Sans VF', 'Inter', 'Inter var', 'Poppins', 'Noto Sans', 'DM Sans', 'KaTeX_Main'
+];
+
+const cspEvents = [];
+window.addEventListener('securitypolicyviolation', (e) => {
+  cspEvents.push({
+    directive: e.violatedDirective,
+    blockedURI: e.blockedURI,
+    disposition: e.disposition || '',
+  });
+});
+
+async function runEngineTest() {
+  // 1. Does @font-face declared solely inside a Closed Shadow DOM work?
+  const h1 = document.createElement('div');
+  h1.dataset.owned = '1';
+  h1.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden;';
+  document.body.appendChild(h1);
+  const s1 = h1.attachShadow({ mode: 'closed' });
+  s1.innerHTML = `
+    <style>
+      @font-face { font-family: "ShadowOnlyProbeFont"; src: local("Courier New"), local("Menlo"), local("DejaVu Sans Mono"), local("monospace"); }
+      .a { font: 40px sans-serif; display: inline-block; }
+      .b { font: 40px "ShadowOnlyProbeFont", sans-serif; display: inline-block; }
+    </style>
+    <span class="a">iiiiiiiiiiWWWWWWWWWW</span>
+    <span class="b">iiiiiiiiiiWWWWWWWWWW</span>
+  `;
+  await new Promise(r => setTimeout(r, 60));
+  const wA = s1.querySelector('.a').getBoundingClientRect().width;
+  const wB = s1.querySelector('.b').getBoundingClientRect().width;
+  const shadowOnlyWorks = Math.abs(wB - wA) > 2.0;
+  h1.remove();
+
+  // 2. Does Closed Shadow DOM inherit host document.fonts & can page JS delete programmatic FontFaces?
+  const sim = new FontFace('HostSharedProbeFont', 'local("Courier New"), local("Menlo"), local("monospace")');
+  document.fonts.add(sim);
+  try { await sim.load(); } catch (_) {}
+  const h2 = document.createElement('div');
+  h2.dataset.owned = '1';
+  h2.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden;';
+  document.body.appendChild(h2);
+  const s2 = h2.attachShadow({ mode: 'closed' });
+  s2.innerHTML = `
+    <style>
+      .a { font: 40px sans-serif; display: inline-block; }
+      .b { font: 40px "HostSharedProbeFont", sans-serif; display: inline-block; }
+    </style>
+    <span class="a">iiiiiiiiiiWWWWWWWWWW</span>
+    <span class="b">iiiiiiiiiiWWWWWWWWWW</span>
+  `;
+  await new Promise(r => setTimeout(r, 60));
+  const wA2 = s2.querySelector('.a').getBoundingClientRect().width;
+  const wB2 = s2.querySelector('.b').getBoundingClientRect().width;
+  const closedShadowInheritsHost = Math.abs(wB2 - wA2) > 2.0;
+  const canDeleteHostFont = document.fonts.delete(sim);
+  h2.remove();
+
+  // 3. Does an isolated sandboxed <iframe> leak its FontFace to the host document?
+  const ifr = document.createElement('iframe');
+  ifr.dataset.owned = '1';
+  ifr.sandbox = 'allow-scripts';
+  ifr.style.cssText = 'position:fixed;left:-9999px;width:1px;height:1px;border:0;';
+  ifr.srcdoc = `<!doctype html><script>
+    try { document.fonts.add(new FontFace('IsolatedIframeFont', 'local("Arial")')); } catch(_) {}
+    parent.postMessage({ type: 'iso_ready' }, '*');
+  <\/script>`;
+  await new Promise(res => {
+    const onMsg = (e) => { if (e.data?.type === 'iso_ready') { window.removeEventListener('message', onMsg); res(); } };
+    window.addEventListener('message', onMsg);
+    setTimeout(res, 1000);
+    document.body.appendChild(ifr);
+  });
+  const isolatedIframeLeaks = [...document.fonts].some(f => f.family.includes('IsolatedIframeFont'));
+  ifr.remove();
+
+  return { shadowOnlyWorks, closedShadowInheritsHost, canDeleteHostFont, isolatedIframeLeaks };
+}
+
+async function runAudit() {
+  // 1. Inspect document.fonts before triggering loads
+  const fontsBefore = [...document.fonts].map(f => ({
+    family: f.family.replace(/^['"]|['"]$/g, ''),
+    status: f.status,
+    weight: f.weight,
+    style: f.style,
+  }));
+
+  // 2. Trigger load on discovered + known UI families and measure Canvas width delta vs monospace
+  const sample = 'UI_Font_Isolation_Width_Probe_0123456789_ABCDEFGHIJ';
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.font = '48px monospace';
+  const baseW = ctx.measureText(sample).width;
+
+  const probeList = [...new Set([...fontsBefore.map(f => f.family), ...KNOWN_UI_FONTS])];
+  const widthHits = [];
+  for (const fam of probeList) {
+    if (fontsBefore.some(f => f.family === fam)) {
+      try { await document.fonts.load(`48px "${fam}"`, sample); } catch (_) {}
+    }
+    ctx.font = `48px "${fam}", monospace`;
+    const w = ctx.measureText(sample).width;
+    const delta = +(w - baseW).toFixed(2);
+    if (Math.abs(delta) > 0.05) {
+      widthHits.push({ family: fam, widthPx: +w.toFixed(2), deltaFromMonospacePx: delta });
+    }
+  }
+
+  // 3. Check foreign Resource Timing URLs, stylesheets, and injected host DOM/attributes
+  const foreignResources = performance.getEntriesByType('resource')
+    .filter(r => location.origin !== 'null' ? !r.name.startsWith(location.origin) : true)
+    .filter(r => /font|woff|ttf|otf|css|extension|perplexity|pplx|comet/i.test(r.name))
+    .map(r => ({ name: r.name, initiatorType: r.initiatorType, durationMs: +r.duration.toFixed(1) }));
+
+  const extraStylesheets = [...document.styleSheets]
+    .filter(s => !(s.ownerNode && s.ownerNode.dataset && s.ownerNode.dataset.owned === '1'))
+    .map(s => ({ href: s.href || '(inline)', ownerId: s.ownerNode?.id || '' }));
+
+  const htmlExtras = [...document.documentElement.children]
+    .filter(el => el.tagName !== 'HEAD' && el.tagName !== 'BODY')
+    .map(el => ({ tag: el.tagName, id: el.id || '', openShadow: !!el.shadowRoot }));
+
+  const bodyExtras = [...document.body.children]
+    .filter(el => el.dataset?.owned !== '1')
+    .map(el => ({ tag: el.tagName, id: el.id || '', openShadow: !!el.shadowRoot }));
+
+  const bodyAttrs = [...document.body.attributes]
+    .filter(a => a.name !== 'data-owned')
+    .map(a => `${a.name}="${a.value}"`);
+
+  const engine = await runEngineTest();
+
+  const report = {
+    injectedFontsCount: fontsBefore.length,
+    injectedFontFamilies: [...new Set(fontsBefore.map(f => f.family))],
+    canvasWidthHits: widthHits,
+    foreignResources,
+    extraStylesheets,
+    injectedDomNodes: [...htmlExtras, ...bodyExtras],
+    injectedBodyAttributes: bodyAttrs,
+    cspViolationEvents: cspEvents,
+    engineIsolation: engine,
+  };
+
+  const rows = [
+    ['1. document.fonts Registry', fontsBefore.length > 0,
+      fontsBefore.length ? `${fontsBefore.length} entries: ${report.injectedFontFamilies.join(', ')}` : '0 injected fonts'],
+    ['2. Canvas measureText() Width Oracle', widthHits.length > 0,
+      widthHits.length ? widthHits.map(h => `${h.family} (${h.deltaFromMonospacePx} px)`).join(', ') : '0 width deltas vs monospace'],
+    ['3. Resource Timing (External Font/CSS URLs)', foreignResources.length > 0,
+      foreignResources.length ? foreignResources.map(r => r.name).join(', ') : '0 foreign resource entries'],
+    ['4. Host DOM / Stylesheet / Body Attribute Injection', (extraStylesheets.length + report.injectedDomNodes.length + bodyAttrs.length) > 0,
+      `styles=${extraStylesheets.length}, dom=${report.injectedDomNodes.map(n => '<' + n.tag + '>').join(',') || 'none'}, attrs=${bodyAttrs.join(', ') || 'none'}`],
+    ['5. CSP Violation Listener', cspEvents.length > 0,
+      cspEvents.length ? JSON.stringify(cspEvents) : '0 events (serve with HTTP font-src \'none\' to observe strict-CSP blocking)'],
+  ];
+
+  document.getElementById('tbody').innerHTML = rows.map(([ch, hit, val]) => `
+    <tr>
+      <td><strong>${ch}</strong></td>
+      <td><span class="pill ${hit ? 'hit' : 'clean'}">${hit ? 'DETECTED' : 'CLEAN'}</span></td>
+      <td><code>${String(val).replace(/</g, '&lt;')}</code></td>
+    </tr>
+  `).join('');
+
+  document.getElementById('engineTbody').innerHTML = [
+    ['@font-face scoped inside Closed Shadow DOM works?', String(engine.shadowOnlyWorks),
+      engine.shadowOnlyWorks ? 'WebKit supports Shadow-scoped @font-face' : 'Blink/Gecko ignore it — forces overlays to inject into host document.fonts'],
+    ['Closed Shadow DOM inherits host document.fonts?', String(engine.closedShadowInheritsHost),
+      'Shared FontFaceSet exposes overlays to host-page enumeration & CSS cascade collisions'],
+    ['Page JS can delete programmatic FontFace?', String(engine.canDeleteHostFont),
+      'Untrusted page scripts share mutability over programmatic FontFaceSet entries'],
+    ['Isolated sandboxed <iframe> leaks to host?', String(engine.isolatedIframeLeaks),
+      'Separate Document & FontFaceSet eliminates both leakage and reverse interference'],
+  ].map(([k, v, d]) => `<tr><td>${k}</td><td><code>${v}</code></td><td>${d}</td></tr>`).join('');
+
+  const anyLeak = rows.some(r => r[1]);
+  document.getElementById('verdict').textContent = anyLeak
+    ? 'LEAK DETECTED: Browser or extension UI resources were observed in the host page document.'
+    : 'CLEAN: No injected UI fonts, stylesheets, or foreign overlay DOM detected in this document.';
+
+  document.getElementById('raw').textContent = JSON.stringify(report, null, 2);
+}
+
+document.getElementById('rescanBtn').onclick = runAudit;
+document.getElementById('copyBtn').onclick = () => navigator.clipboard?.writeText(document.getElementById('raw').textContent);
+
+setTimeout(runAudit, 700);
+</script>
+</body>
+</html>
